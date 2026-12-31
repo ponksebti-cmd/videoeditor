@@ -11,6 +11,7 @@ extern "C" {
 
 #include <cstdio>
 #include <cstring>
+#include <chrono>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -524,9 +525,90 @@ static int b_gui_refresh(lua_State *L) {
     return 0;
 }
 
+
+static int b_state(lua_State *L) {
+    auto *e = engine_of(L);
+    if (!e) { lua_pushnil(L); return 1; }
+    std::lock_guard<std::recursive_mutex> lk(e->mu);
+    push_json(L, e->state_json());
+    return 1;
+}
+static int b_reload(lua_State *L) {
+    auto *e = engine_of(L);
+    std::string err;
+    bool ok = e && e->lua && e->lua->reload(&err);
+    if (!ok && !err.empty()) e->lua_output += err + "\n";
+    lua_pushboolean(L, ok);
+    return 1;
+}
+static int b_proj_add_track(lua_State *L) {
+    auto *p = project_of(L);
+    if (!p) { lua_pushboolean(L, 0); return 1; }
+    std::string name = luaL_optstring(L, 1, "Track");
+    ve_track_kind kind = (ve_track_kind)(int)luaL_optinteger(L, 2, 0);
+    p->add_track(kind, name);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+static int b_proj_toggle_track(lua_State *L) {
+    auto *p = project_of(L);
+    int idx = (int)luaL_checkinteger(L, 1) - 1; // Lua 1-based
+    if (!p || idx < 0 || idx >= (int)p->tracks.size()) { lua_pushboolean(L, 0); return 1; }
+    auto &t = p->tracks[idx];
+    if (t.kind == VE_TRACK_AUDIO) t.muted = !t.muted; else t.hidden = !t.hidden;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+static int b_proj_remove_track(lua_State *L) {
+    auto *p = project_of(L);
+    int idx = (int)luaL_checkinteger(L, 1) - 1;
+    if (!p || idx < 0 || idx >= (int)p->tracks.size() || p->tracks.size() <= 1) { lua_pushboolean(L, 0); return 1; }
+    p->push_undo();
+    p->tracks.erase(p->tracks.begin() + idx);
+    std::vector<Clip> keep;
+    for (auto &c : p->clips) {
+        if (c.track == idx) continue;
+        if (c.track > idx) c.track -= 1;
+        keep.push_back(c);
+    }
+    p->clips = keep;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+static int b_export_cancel(lua_State *L) {
+    auto *e = engine_of(L);
+    ve_export_cancel(e);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+
+static int b_call(lua_State *L) {
+    auto *e = engine_of(L);
+    if (!e) { lua_pushnil(L); return 1; }
+    std::string fn = luaL_checkstring(L, 1);
+    Json args = Json::object();
+    if (lua_gettop(L) >= 2 && lua_istable(L, 2)) args = to_json(L, 2);
+    Json out;
+    std::string err;
+    if (e->lua->call(fn, args, &out, &err)) push_json(L, out);
+    else { lua_pushnil(L); lua_pushstring(L, err.c_str()); return 2; }
+    return 1;
+}
+static int b_proj_enable_effect(lua_State *L) {
+    auto *p = project_of(L);
+    auto *c = p ? p->find((ve_id)luaL_checkinteger(L, 1)) : nullptr;
+    int idx = (int)luaL_checkinteger(L, 2);
+    bool en = lua_toboolean(L, 3) != 0;
+    if (!c || idx < 0 || idx >= (int)c->effects.size()) { lua_pushboolean(L, 0); return 1; }
+    c->effects[idx].enabled = en;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 static const luaL_Reg core_funcs[] = {
     {"version", b_version}, {"log", b_log}, {"now", b_now}, {"stats", b_stats},
-    {"refresh", b_gui_refresh}, {nullptr, nullptr}
+    {"refresh", b_gui_refresh}, {"state", b_state}, {"reload", b_reload}, {"call", b_call}, {nullptr, nullptr}
 };
 static const luaL_Reg media_funcs[] = {
     {"list", b_media_list}, {"info", b_media_info}, {"generate", b_media_generate},
@@ -542,6 +624,8 @@ static const luaL_Reg proj_funcs[] = {
     {"clear_keyframes", b_proj_clear_kf}, {"add_effect", b_proj_add_effect},
     {"remove_effect", b_proj_remove_effect}, {"effect_param", b_proj_effect_param},
     {"undo", b_proj_undo}, {"redo", b_proj_redo}, {"save", b_proj_save}, {"load", b_proj_load},
+    {"add_track", b_proj_add_track}, {"toggle_track", b_proj_toggle_track}, {"remove_track", b_proj_remove_track},
+    {"enable_effect", b_proj_enable_effect},
     {nullptr, nullptr}
 };
 static const luaL_Reg effects_funcs[] = {
@@ -551,7 +635,7 @@ static const luaL_Reg render_funcs[] = {
     {"frame", b_render_frame}, {nullptr, nullptr}
 };
 static const luaL_Reg export_funcs[] = {
-    {"start", b_export_start}, {"progress", b_export_progress}, {nullptr, nullptr}
+    {"start", b_export_start}, {"progress", b_export_progress}, {"cancel", b_export_cancel}, {nullptr, nullptr}
 };
 static const luaL_Reg ui_funcs[] = {
     {"register_panel", b_ui_register_panel}, {"toast", b_ui_toast},
@@ -562,6 +646,193 @@ static const luaL_Reg json_funcs[] = {
 };
 static const luaL_Reg fs_funcs[] = {
     {"read", b_fs_read}, {"write", b_fs_write}, {"list", b_fs_list}, {nullptr, nullptr}
+};
+
+
+/* ---- Native GUI bindings (ve.gui.*) --------------------------------------- */
+static Canvas *canvas_of(lua_State *L) {
+    lua_getglobal(L, "__ve_canvas");
+    void *p = lua_touserdata(L, -1);
+    lua_pop(L, 1);
+    return (Canvas *)p;
+}
+static uint32_t check_rgba(lua_State *L, int idx) {
+    size_t len = 0;
+    const char *s = luaL_checklstring(L, idx, &len);
+    if (len == 0) return 0;
+    if (s[0] == '#') {
+        unsigned int r = 0, g = 0, b = 0, a = 255;
+        size_t n = len - 1;
+        if (n == 6) sscanf(s + 1, "%02x%02x%02x", &r, &g, &b);
+        else if (n == 8) sscanf(s + 1, "%02x%02x%02x%02x", &r, &g, &b, &a);
+        else if (n == 3) { unsigned int rr, gg, bb; sscanf(s + 1, "%1x%1x%1x", &rr, &gg, &bb); r = rr * 17; g = gg * 17; b = bb * 17; }
+        return (r << 24) | (g << 16) | (b << 8) | a;
+    }
+    return (uint32_t)strtoul(s, nullptr, 10);
+}
+static int b_gui_clear(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->clear((uint32_t)strtoul(luaL_optstring(L, 1, "0d0f12ff"), nullptr, 16));
+    return 0;
+}
+static int b_gui_rect(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->rect((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                   (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4), check_rgba(L, 5));
+    return 0;
+}
+static int b_gui_round_rect(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->round_rect((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                         (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4),
+                         (float)luaL_optnumber(L, 5, 6), check_rgba(L, 6));
+    return 0;
+}
+static int b_gui_round_rect_line(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->round_rect_line((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                              (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4),
+                              (float)luaL_optnumber(L, 5, 6), check_rgba(L, 6),
+                              (float)luaL_optnumber(L, 7, 1));
+    return 0;
+}
+static int b_gui_rect_line(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->rect_line((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                        (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4),
+                        check_rgba(L, 5), (float)luaL_optnumber(L, 6, 1));
+    return 0;
+}
+static int b_gui_gradient(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->gradient_rect((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                            (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4),
+                            check_rgba(L, 5), check_rgba(L, 6), lua_toboolean(L, 7) != 0);
+    return 0;
+}
+static int b_gui_circle(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->circle((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                     (float)luaL_checknumber(L, 3), check_rgba(L, 4));
+    return 0;
+}
+static int b_gui_line(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->line((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                   (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4),
+                   check_rgba(L, 5), (float)luaL_optnumber(L, 6, 1));
+    return 0;
+}
+static int b_gui_tri(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->tri((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                  (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4),
+                  (float)luaL_checknumber(L, 5), (float)luaL_checknumber(L, 6), check_rgba(L, 7));
+    return 0;
+}
+static int b_gui_shadow(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->shadow((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                     (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4),
+                     (float)luaL_optnumber(L, 5, 6), check_rgba(L, 6), (float)luaL_optnumber(L, 7, 6));
+    return 0;
+}
+static int b_gui_text(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (!c) return 0;
+    float x = (float)luaL_checknumber(L, 1), y = (float)luaL_checknumber(L, 2);
+    size_t len = 0;
+    const char *s = luaL_checklstring(L, 3, &len);
+    int font = (int)luaL_optinteger(L, 4, 1);
+    uint32_t col = check_rgba(L, 5);
+    int align = (int)luaL_optinteger(L, 6, 0);
+    float adv = c->text(x, y, std::string(s, len), font, col, align);
+    lua_pushnumber(L, adv);
+    return 1;
+}
+static int b_gui_text_width(lua_State *L) {
+    auto *c = canvas_of(L);
+    int font = (int)luaL_optinteger(L, 2, 1);
+    size_t len = 0; const char *s = luaL_checklstring(L, 1, &len);
+    lua_pushnumber(L, c ? c->text_width(std::string(s, len), font) : 0);
+    return 1;
+}
+static int b_gui_clip(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->push_clip((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2),
+                        (float)luaL_checknumber(L, 3), (float)luaL_checknumber(L, 4));
+    return 0;
+}
+static int b_gui_pop_clip(lua_State *L) {
+    auto *c = canvas_of(L);
+    if (c) c->pop_clip();
+    return 0;
+}
+static int b_gui_image(lua_State *L) {
+    auto *c = canvas_of(L);
+    auto *e = engine_of(L);
+    if (!c || !e || !e->ui) return 0;
+    int handle = (int)luaL_checkinteger(L, 1);
+    float x = (float)luaL_checknumber(L, 2), y = (float)luaL_checknumber(L, 3);
+    float w = (float)luaL_checknumber(L, 4), h = (float)luaL_checknumber(L, 5);
+    int alpha = (int)luaL_optinteger(L, 6, 255);
+    float round = (float)luaL_optnumber(L, 7, 0);
+    int iw = 0, ih = 0;
+    const std::vector<uint8_t> *img = e->ui->image_get(handle, &iw, &ih);
+    if (!img) return 0;
+    if (round > 0) c->image_round(img->data(), iw, ih, x, y, w, h, round, (uint8_t)alpha);
+    else c->image(img->data(), iw, ih, x, y, w, h, (uint8_t)alpha, true);
+    return 0;
+}
+static int b_gui_preview(lua_State *L) {
+    auto *e = engine_of(L);
+    if (!e || !e->ui) { lua_pushinteger(L, 0); return 1; }
+    double t = luaL_checknumber(L, 1);
+    int w = (int)luaL_optinteger(L, 2, 640), h = (int)luaL_optinteger(L, 3, 360);
+    lua_pushinteger(L, e->ui->render_preview(t, w, h));
+    return 1;
+}
+static int b_gui_thumb(lua_State *L) {
+    auto *e = engine_of(L);
+    if (!e || !e->ui) { lua_pushinteger(L, 0); return 1; }
+    std::string id = luaL_checkstring(L, 1);
+    int w = (int)luaL_optinteger(L, 2, 160), h = (int)luaL_optinteger(L, 3, 90);
+    lua_pushinteger(L, e->ui->decode_thumb(e, id, w, h));
+    return 1;
+}
+static int b_gui_size(lua_State *L) {
+    auto *e = engine_of(L);
+    lua_newtable(L);
+    lua_pushinteger(L, e && e->ui ? e->ui->width() : 0); lua_setfield(L, -2, "w");
+    lua_pushinteger(L, e && e->ui ? e->ui->height() : 0); lua_setfield(L, -2, "h");
+    return 1;
+}
+static int b_gui_headless(lua_State *L) {
+    auto *e = engine_of(L);
+    lua_pushboolean(L, e && e->ui && e->ui->headless());
+    return 1;
+}
+static int b_gui_anim(lua_State *L) {
+    lua_pushboolean(L, lua_toboolean(L, 1));
+    lua_setglobal(L, "__ve_anim");
+    return 0;
+}
+static int b_gui_toast(lua_State *L) {
+    auto *e = engine_of(L);
+    const char *msg = luaL_optstring(L, 1, "");
+    if (e) { e->lua_output += std::string("[toast] ") + msg + "\n"; }
+    lua_pushstring(L, msg);
+    return 1;
+}
+static const luaL_Reg gui_funcs[] = {
+    {"clear", b_gui_clear}, {"rect", b_gui_rect}, {"round_rect", b_gui_round_rect},
+    {"round_rect_line", b_gui_round_rect_line}, {"rect_line", b_gui_rect_line},
+    {"gradient", b_gui_gradient}, {"circle", b_gui_circle}, {"line", b_gui_line},
+    {"tri", b_gui_tri}, {"shadow", b_gui_shadow}, {"text", b_gui_text},
+    {"text_width", b_gui_text_width}, {"clip", b_gui_clip}, {"pop_clip", b_gui_pop_clip},
+    {"image", b_gui_image}, {"preview", b_gui_preview}, {"thumb", b_gui_thumb},
+    {"size", b_gui_size}, {"headless", b_gui_headless}, {"anim", b_gui_anim},
+    {"toast", b_gui_toast}, {nullptr, nullptr}
 };
 
 LuaVM::LuaVM(ve_engine *engine) : L_(luaL_newstate()), eng_(engine) {}
@@ -607,6 +878,7 @@ void LuaVM::register_bindings() {
     luaL_register(L_, "ve.ui", ui_funcs);
     luaL_register(L_, "ve.json", json_funcs);
     luaL_register(L_, "ve.fs", fs_funcs);
+    luaL_register(L_, "ve.gui", gui_funcs);
     lua_newtable(L_);
     lua_setglobal(L_, "__ve_ui_panels");
 }
@@ -625,6 +897,7 @@ static int traceback(lua_State *L) {
 }
 
 bool LuaVM::init(std::string *err) {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
     register_bindings();
     return reload(err);
 }
@@ -633,6 +906,9 @@ bool LuaVM::load_scripts(std::string *err) {
     auto root = fs::path(eng_->root);
     std::vector<std::string> files;
     files.push_back((root / "scripts" / "init.lua").string());
+    // Native UI widget tree (immediate-mode, drawn on the C++ canvas)
+    if (fs::exists(root / "scripts" / "ui.lua"))
+        files.push_back((root / "scripts" / "ui.lua").string());
     for (const auto &d : {root / "scripts" / "plugins", root / "plugins"}) {
         std::error_code ec;
         if (!fs::exists(d, ec)) continue;
@@ -650,6 +926,7 @@ bool LuaVM::load_scripts(std::string *err) {
 }
 
 bool LuaVM::reload(std::string *err) {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
     lua_effects_.clear();
     // Clear UI panels
     lua_newtable(L_); lua_setglobal(L_, "__ve_ui_panels");
@@ -658,6 +935,7 @@ bool LuaVM::reload(std::string *err) {
 }
 
 bool LuaVM::exec(const std::string &code, std::string *err) {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
     eng_->lua_output.clear();
     int base = lua_gettop(L_);
     lua_pushcfunction(L_, traceback);
@@ -683,6 +961,7 @@ bool LuaVM::exec(const std::string &code, std::string *err) {
 }
 
 bool LuaVM::dofile(const std::string &path, std::string *err) {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
     int base = lua_gettop(L_);
     lua_pushcfunction(L_, traceback);
     int tb = lua_gettop(L_);
@@ -715,6 +994,7 @@ static void get_path(lua_State *L, const std::string &fn) {
 }
 
 bool LuaVM::call(const std::string &fn_name, const Json &arg, Json *out, std::string *err) {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
     int base = lua_gettop(L_);
     lua_pushcfunction(L_, traceback);
     int tb = lua_gettop(L_);
@@ -736,6 +1016,7 @@ bool LuaVM::call(const std::string &fn_name, const Json &arg, Json *out, std::st
 }
 
 Json LuaVM::export_ui_config() {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
     Json j = Json::object();
     Json panels = Json::array(), tools = Json::array(), handlers = Json::array();
     lua_getglobal(L_, "__ve_ui_panels");
@@ -789,6 +1070,7 @@ int LuaVM::effect_callback_ref(const std::string &id) const {
 void LuaVM::apply_lua_effect(uint8_t *rgba, int w, int h, double time,
                              const std::map<std::string, double> &params, int ref) {
     if (!L_ || ref == 0) return;
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
     int base = lua_gettop(L_);
     lua_rawgeti(L_, LUA_REGISTRYINDEX, ref);
     if (!lua_isfunction(L_, -1)) { lua_settop(L_, base); return; }
@@ -814,6 +1096,7 @@ void LuaVM::apply_lua_effect(uint8_t *rgba, int w, int h, double time,
 }
 
 Json LuaVM::plugins() {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
     Json arr = Json::array();
     get_path(L_, "ui.plugins");
     if (lua_istable(L_, -1)) {
@@ -836,4 +1119,67 @@ void LuaVM::push_json(const Json &j) const {
     ve::push_json(L_, j);
 }
 
+} // namespace ve
+
+/* ---- Native UI callbacks ------------------------------------------------------ */
+namespace ve {
+void LuaVM::ui_frame(Canvas &canvas, double time_sec, int vw, int vh) {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
+    if (!L_) return;
+    int base = lua_gettop(L_);
+    lua_pushlightuserdata(L_, &canvas);
+    lua_setglobal(L_, "__ve_canvas");
+    lua_getglobal(L_, "ui_frame");
+    if (!lua_isfunction(L_, -1)) { lua_settop(L_, base); return; }
+    lua_pushnumber(L_, time_sec);
+    lua_pushinteger(L_, vw);
+    lua_pushinteger(L_, vh);
+    if (lua_pcall(L_, 3, 0, 0) != 0) {
+        const char *msg = lua_tostring(L_, -1);
+        eng_->lua_output += std::string("[ui error] ") + (msg ? msg : "?") + "\n";
+        static int64_t last_print_ms = 0;
+        auto now_ms = (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (now_ms - last_print_ms > 1000) {
+            fprintf(stderr, "[ui error] %s\n", msg ? msg : "?");
+            last_print_ms = now_ms;
+        }
+        lua_pop(L_, 1);
+    }
+    lua_settop(L_, base);
+}
+
+void LuaVM::ui_event(const GuiEvent &ev) {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
+    if (!L_) return;
+    int base = lua_gettop(L_);
+    lua_getglobal(L_, "ui_event");
+    if (!lua_isfunction(L_, -1)) { lua_settop(L_, base); return; }
+    lua_newtable(L_);
+    lua_pushstring(L_, ev.type.c_str()); lua_setfield(L_, -2, "type");
+    lua_pushnumber(L_, ev.x); lua_setfield(L_, -2, "x");
+    lua_pushnumber(L_, ev.y); lua_setfield(L_, -2, "y");
+    lua_pushinteger(L_, ev.button); lua_setfield(L_, -2, "button");
+    lua_pushinteger(L_, ev.key); lua_setfield(L_, -2, "key");
+    lua_pushnumber(L_, ev.delta); lua_setfield(L_, -2, "delta");
+    lua_pushstring(L_, ev.text.c_str()); lua_setfield(L_, -2, "text");
+    lua_pushboolean(L_, ev.shift); lua_setfield(L_, -2, "shift");
+    lua_pushboolean(L_, ev.ctrl); lua_setfield(L_, -2, "ctrl");
+    if (lua_pcall(L_, 1, 0, 0) != 0) {
+        const char *msg = lua_tostring(L_, -1);
+        eng_->lua_output += std::string("[ui error] ") + (msg ? msg : "?") + "\n";
+        fprintf(stderr, "[ui event error] %s\n", msg ? msg : "?");
+        lua_pop(L_, 1);
+    }
+    lua_settop(L_, base);
+}
+
+bool LuaVM::ui_wants_animation() {
+    std::lock_guard<std::recursive_mutex> lk(eng_->mu);
+    if (!L_) return false;
+    lua_getglobal(L_, "__ve_anim");
+    bool anim = lua_toboolean(L_, -1) != 0;
+    lua_pop(L_, 1);
+    return anim;
+}
 } // namespace ve

@@ -1,14 +1,18 @@
 # LUMEN Video Editor
 
 A non-linear video editor built from scratch in **C++17 + LuaJIT**, with FFmpeg for
-media decoding/encoding. One native binary serves a web-based Application UI and
-runs all heavy media work in C++ — LuaJIT drives scripting, custom effects,
-automation, UI behavior, project workflows and user plugins.
+media decoding/encoding. It is a **native desktop application**: the product UI is a
+real window rendered in C++ (X11 presentation with a built-in software rasterizer
+fallback) and laid out by LuaJIT widgets — not an HTML page. C++ does all the heavy
+lifting (decode, compositing, GPU/CPU effects, audio, text rendering, framebuffer
+presentation); LuaJIT drives UI layout, interaction logic, scripting, custom effects,
+automation and plugins.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Application UI  (ui/ — served by the built-in HTTP server)             │
-│  Timeline · Preview · Media browser · Properties · Effects · Console    │
+│  Native window (engine/src/ve_ui.cpp · ve_gui.cpp)                      │
+│  LuaJIT widget UI (scripts/ui.lua): Timeline · Preview · Media browser  │
+│  Properties · Effects · LuaJIT console      X11 window / headless FB    │
 ├─────────────────────────────────────────────────────────────────────────┤
 │  C API (engine/include/ve_api.h)  /  Lua bindings (ve.* namespaces)     │
 ├──────────────────────────────────┬──────────────────────────────────────┤
@@ -33,16 +37,25 @@ Requires `g++` (C++17), `make`, `curl`, `tar` and network access for the first b
 
 ```bash
 make            # builds deps (once) + bin/lumen-editor
-./bin/lumen-editor --port 8080 --root .
-# open http://localhost:8080
+./bin/lumen-editor --root .          # opens a native X11 window
+./bin/lumen-editor --headless --port 8080 --root .   # no display: software framebuffer
 ```
 
-Options: `--port N`, `--root DIR`, `--no-server` (init engine + LuaJIT and print
-status). On first run the engine synthesizes 5 demo clips (Neon Grid, Sunset Coast,
-Plasma Flow, Color Bars, Aurora Sky) as real MP4 files and builds a starter timeline.
+Options: `--root DIR`, `--size WxH` (default 1440x860), `--port N`, `--headless`
+(render the UI into an offscreen framebuffer — same C++ UI loop, no X11),
+`--no-window` (engine + HTTP only, no UI loop), `--no-server`, `--help`.
+On first run the engine synthesizes 5 demo clips (Neon Grid, Sunset Coast, Plasma
+Flow, Color Bars, Aurora Sky) as real MP4 files and builds a starter timeline.
+
+There is one binary and one UI: it always runs natively in C++. When the HTTP API
+is enabled (default) the UI can additionally be viewed remotely over a thin
+framebuffer transport — open `http://localhost:8080/ui/` and the browser streams
+the native framebuffer and forwards input back; the browser is a **display**, not
+the application. The REST API (`/api/*`) and Lua console (`/api/console`) remain
+available for automation.
 
 ```bash
-make test       # end-to-end smoke tests over HTTP (tests/run.sh)
+make test       # end-to-end smoke tests (tests/run.sh)
 ```
 
 ## Features
@@ -50,8 +63,12 @@ make test       # end-to-end smoke tests over HTTP (tests/run.sh)
 - **Timeline** — multi-track (video + audio) editor with drag/move, edge trimming,
   split, duplicate, delete, snapping grid, zoom, undo/redo, per-clip
   property curves (keyframes with smoothstep interpolation).
-- **Preview** — live engine-rendered frames (`/api/frame`), scrubbing, playback
-  transport, JPEG quality control.
+- **Native UI** — C++ window (X11, software rasterizer fallback), embedded DejaVu
+  font atlas, immediate-mode LuaJIT widget layer (`scripts/ui.lua`) with panels,
+  sliders, chips, drag & drop, keyboard shortcuts (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y,
+  Space play/pause, Del delete), toasts, and a remote framebuffer display at `/ui/`.
+- **Preview** — live engine-rendered frames (`/api/frame`, and in-UI via
+  `ve.gui.preview`), scrubbing, playback transport, JPEG quality control.
 - **Media browser** — thumbnails decoded by FFmpeg, generated demo clips,
   import by path, rescan; metadata (codec, size, duration, fps, audio).
 - **Properties** — transform (scale/x/y/rotation), opacity, fades, crop, flip,
@@ -134,18 +151,26 @@ preview and export pipelines.
 | POST | `/api/lua/reload` | Hot-reload scripts and plugins |
 | POST | `/api/import` | Import a media file by path |
 | POST | `/api/export`, `/api/export/cancel`, GET `/api/export/progress` | MP4 export job |
+| GET | `/ui/` (or `/`) | Remote display of the native UI framebuffer |
+| GET | `/api/ui/info` | Native UI size, mode (headless/window) |
+| GET | `/api/ui/snapshot?q=` | Current native framebuffer as JPEG |
+| POST | `/api/ui/event` | Inject an input event into the native UI (JSON) |
 
 ## Layout
 
 ```
 engine/include/   ve_api.h (C ABI), ve_json.hpp, ve_memory.hpp, ve_media.hpp,
                   ve_gpu.hpp, ve_audio.hpp, ve_timeline.hpp, ve_lua.hpp,
-                  ve_http.hpp, ve_engine.hpp
+                  ve_http.hpp, ve_gui.hpp, ve_ui.hpp, ve_engine.hpp
 engine/src/       ve_media.cpp ve_gpu.cpp ve_audio.cpp ve_timeline.cpp
-                  ve_lua.cpp ve_http.cpp ve_engine.cpp main.cpp
-scripts/          init.lua (core UI config + automation)
+                  ve_lua.cpp ve_http.cpp ve_gui.cpp ve_ui.cpp ve_font.hpp
+                  ve_engine.cpp main.cpp
+scripts/          init.lua (core UI config + automation), ui.lua (native UI
+                  layout + interaction, LuaJIT widgets over ve.gui.*)
 scripts/plugins/  vhs.lua, pulse.lua (example LuaJIT effects + handlers)
-ui/               index.html, style.css, app.js (Application UI)
+ui/               remote.html (thin framebuffer display for /ui/ — the UI itself
+                  is rendered natively in C++)
+tools/            gen_font.py (regenerates the embedded glyph atlas)
 tests/            run.sh (end-to-end smoke tests)
 third_party/      LuaJIT + FFmpeg sources and build output (git-ignored)
 ```

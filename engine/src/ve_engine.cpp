@@ -833,3 +833,62 @@ int ve_lua_reload(ve_engine *e, char *err, size_t err_len) {
 void ve_free(void *ptr) { free(ptr); }
 
 } // extern "C"
+
+/* ---- Native GUI C API --------------------------------------------------------- */
+int ve_ui_start(ve_engine *e, int w, int h, int force_headless) {
+    if (!e) return VE_ERR_INVALID;
+    if (!e->ui) e->ui = std::make_unique<ve::NativeUI>(e);
+    if (!e->ui->start(w > 0 ? w : 1440, h > 0 ? h : 860, force_headless != 0)) return VE_ERR_IO;
+    e->ui_mode = true;
+    e->ui_flavor = force_headless ? 1 : 0;
+    return VE_OK;
+}
+int ve_ui_run(ve_engine *e) {
+    if (!e || !e->ui) return VE_ERR_INVALID;
+    return e->ui->run();
+}
+void ve_ui_stop(ve_engine *e) {
+    if (e && e->ui) { e->ui->stop(); e->ui_mode = false; }
+}
+int ve_ui_headless(const ve_engine *e) { return e && e->ui && e->ui->headless() ? 1 : 0; }
+const char *ve_ui_backend(const ve_engine *e) {
+    static thread_local std::string s;
+    s = e && e->ui ? e->ui->backend() : "none";
+    return s.c_str();
+}
+int ve_ui_width(const ve_engine *e) { return e && e->ui ? e->ui->width() : 0; }
+int ve_ui_height(const ve_engine *e) { return e && e->ui ? e->ui->height() : 0; }
+int ve_ui_snapshot_jpeg(ve_engine *e, int quality, uint8_t **out_data, int *out_len) {
+    if (!e || !e->ui || !out_data || !out_len) return VE_ERR_INVALID;
+    auto jpg = e->ui->snapshot_jpeg(quality > 0 ? quality : 78);
+    if (jpg.empty()) return VE_ERR_ENCODE;
+    *out_data = (uint8_t *)malloc(jpg.size());
+    memcpy(*out_data, jpg.data(), jpg.size());
+    *out_len = (int)jpg.size();
+    return VE_OK;
+}
+int ve_ui_event(ve_engine *e, const char *type, float x, float y, int button, const char *text) {
+    if (!e || !e->ui || !type) return VE_ERR_INVALID;
+    ve::GuiEvent ev;
+    ev.type = type; ev.x = x; ev.y = y; ev.button = button;
+    if (text) ev.text = text;
+    e->ui->push_event(ev);
+    return VE_OK;
+}
+int ve_ui_event_json(ve_engine *e, const char *json) {
+    if (!e || !e->ui || !json) return VE_ERR_INVALID;
+    ve::Json j;
+    if (!ve::Json::parse(json, j)) return VE_ERR_INVALID;
+    ve::GuiEvent ev;
+    ev.type = j["type"].as_str();
+    if (ev.type.empty()) return VE_ERR_INVALID;
+    ev.x = (float)j["x"].as_num(0); ev.y = (float)j["y"].as_num(0);
+    ev.button = j["button"].as_int(0);
+    ev.key = j["key"].as_int(0);
+    ev.delta = (float)j["delta"].as_num(0);
+    ev.text = j["text"].as_str();
+    ev.shift = j["shift"].as_bool(false);
+    ev.ctrl = j["ctrl"].as_bool(false);
+    e->ui->push_event(ev);
+    return VE_OK;
+}

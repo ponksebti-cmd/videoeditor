@@ -74,3 +74,5 @@ test: all
 
 clean:
 	rm -rf $(ROOT)/bin
+
+-include $(DEPS)

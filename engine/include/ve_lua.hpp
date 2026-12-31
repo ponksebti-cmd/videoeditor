@@ -3,6 +3,7 @@
 #define VE_LUA_HPP
 
 #include "ve_json.hpp"
+#include "ve_gui.hpp"
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -30,6 +31,11 @@ public:
 
     Json export_ui_config();
     Json plugins();
+
+    /* Native UI loop callbacks (imm-mode Lua widgets drawn on C++ canvas). */
+    void ui_frame(Canvas &canvas, double time_sec, int vw, int vh);
+    void ui_event(const GuiEvent &ev);
+    bool ui_wants_animation();
     void set_effect_ref(const std::string &id, int ref);
     void apply_lua_effect(uint8_t *rgba, int w, int h, double time,
                           const std::map<std::string, double> &params, int ref);

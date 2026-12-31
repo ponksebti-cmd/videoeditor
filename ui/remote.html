@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LUMEN — native UI (remote display)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #08090b; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #screen { max-width: 100vw; max-height: 100vh; width: auto; height: auto;
+            image-rendering: auto; cursor: default; outline: none; display: block; }
+  #hint { position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%);
+          color: #55606e; font: 11px ui-monospace, monospace; pointer-events: none;
+          background: rgba(0,0,0,.5); padding: 3px 10px; border-radius: 10px; }
+  #loader { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+            color: #4cc2ff; font: 13px ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<div id="loader">connecting to native LUMEN window…</div>
+<div id="stage"><img id="screen" tabindex="0" alt="LUMEN native UI framebuffer"></div>
+<div id="hint">Remote display of the native C++ window — input is forwarded to the app · native UI runs in headless mode on this host</div>
+<script>
+/* Thin framebuffer transport: the UI is NOT rendered here. The C++ engine
+ * rasterizes the native window; this page just displays JPEG snapshots and
+ * forwards mouse/keyboard events back to the native app. */
+"use strict";
+const img = document.getElementById("screen");
+const loader = document.getElementById("loader");
+let W = 1440, H = 860, busy = false, lastSnap = 0, queued = false;
+
+async function info() {
+  try {
+    const r = await fetch("/api/ui/info");
+    const j = await r.json();
+    W = j.width || W; H = j.height || H;
+    document.title = `LUMEN — native UI (${j.backend})`;
+  } catch (e) {}
+}
+
+async function snap() {
+  if (busy) { queued = true; return; }
+  busy = true;
+  try {
+    const r = await fetch("/api/ui/snapshot?q=80&t=" + Date.now());
+    if (r.ok) {
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const old = img.src;
+      img.onload = () => { URL.revokeObjectURL(old); };
+      img.src = url;
+      loader.style.display = "none";
+    }
+  } catch (e) {}
+  busy = false;
+  if (queued) { queued = false; requestAnimationFrame(snap); }
+}
+setInterval(snap, 50);
+info();
+
+function toApp(ev) {
+  const r = img.getBoundingClientRect();
+  const sx = W / r.width, sy = H / r.height;
+  return { x: Math.round((ev.clientX - r.left) * sx), y: Math.round((ev.clientY - r.top) * sy) };
+}
+function send(type, payload) {
+  fetch("/api/ui/event", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({ type }, payload)),
+  }).then(() => { queued = true; }).catch(() => {});
+}
+
+let down = false;
+img.addEventListener("mousedown", (ev) => { down = true; img.focus(); send("mousedown", Object.assign(toApp(ev), { button: ev.button })); ev.preventDefault(); });
+window.addEventListener("mouseup", (ev) => { if (!down) return; down = false; send("mouseup", Object.assign(toApp(ev), { button: ev.button })); });
+img.addEventListener("mousemove", (ev) => { send("mousemove", toApp(ev)); });
+img.addEventListener("contextmenu", (ev) => ev.preventDefault());
+img.addEventListener("wheel", (ev) => {
+  send("wheel", Object.assign(toApp(ev), { delta: ev.deltaY > 0 ? 1 : -1, shift: ev.shiftKey }));
+  ev.preventDefault();
+}, { passive: false });
+img.addEventListener("keydown", (ev) => {
+  send("keydown", { key: ev.keyCode, shift: ev.shiftKey, ctrl: ev.ctrlKey || ev.metaKey });
+  if (ev.key.length === 1) send("textinput", { text: ev.key, shift: ev.shiftKey, ctrl: ev.ctrlKey || ev.metaKey });
+  if ([32, 8, 9, 13, 37, 38, 39, 40].includes(ev.keyCode)) ev.preventDefault();
+});
+img.addEventListener("focus", () => img.style.outline = "none");
+window.addEventListener("resize", () => {});
+</script>
+</body>
+</html>

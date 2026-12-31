@@ -209,10 +209,10 @@ void HttpServer::handle_client(int fd) {
 
 HttpResponse HttpServer::route(const HttpRequest &req) {
     const std::string &p = req.path;
-    if (p == "/" || p == "/index.html")
-        return HttpResponse::file((fs::path(eng_->root) / "ui" / "index.html").string());
-    if (p == "/app.js" || p == "/style.css")
-        return HttpResponse::file((fs::path(eng_->root) / "ui" / p.substr(1)).string());
+    // The Application UI is a native C++ window; this server only hosts a thin
+    // remote-display transport for headless hosts (no rendering happens here).
+    if (p == "/" || p == "/ui/" || p == "/ui" || p == "/remote.html")
+        return HttpResponse::file((fs::path(eng_->root) / "ui" / "remote.html").string());
     if (p.rfind("/api/", 0) == 0) return route_api(req);
     if (p.rfind("/exports/", 0) == 0) {
         std::string rel = p.substr(9);
@@ -226,6 +226,24 @@ HttpResponse HttpServer::route_api(const HttpRequest &req) {
     const std::string &p = req.path;
     auto *e = eng_;
     if (req.method == "GET") {
+        if (p == "/api/ui/snapshot") {
+            int q = std::stoi(req.param("q", "75"));
+            uint8_t *data = nullptr; int len = 0;
+            if (ve_ui_snapshot_jpeg(e, q, &data, &len) != VE_OK)
+                return HttpResponse::error(503, "native UI not running");
+            std::vector<uint8_t> b(data, data + len);
+            ve_free(data);
+            return HttpResponse::bytes(b, "image/jpeg");
+        }
+        if (p == "/api/ui/info") {
+            Json j = Json::object();
+            j["headless"] = ve_ui_headless(e) != 0;
+            j["backend"] = std::string(ve_ui_backend(e));
+            j["width"] = ve_ui_width(e);
+            j["height"] = ve_ui_height(e);
+            j["mode"] = e->ui_mode;
+            return HttpResponse::json(j);
+        }
         if (p == "/api/state") {
             std::lock_guard<std::recursive_mutex> lk(e->mu);
             return HttpResponse::json(e->state_json());
@@ -305,6 +323,11 @@ HttpResponse HttpServer::route_api(const HttpRequest &req) {
         return HttpResponse::error(404, "unknown API route");
     }
     if (req.method == "POST") {
+        if (p == "/api/ui/event") {
+            if (ve_ui_event_json(e, req.body.c_str()) != VE_OK)
+                return HttpResponse::error(400, "bad event");
+            return HttpResponse::json(Json(true));
+        }
         if (p == "/api/action") return post_action(req);
         if (p == "/api/console") return post_console(req);
         if (p == "/api/import") return post_import(req);

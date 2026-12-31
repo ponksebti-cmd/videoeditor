@@ -7,6 +7,7 @@
 #include "ve_http.hpp"
 #include "ve_json.hpp"
 #include "ve_lua.hpp"
+#include "ve_ui.hpp"
 #include "ve_media.hpp"
 #include "ve_memory.hpp"
 #include "ve_timeline.hpp"
@@ -22,6 +23,9 @@ struct ve_engine {
     std::unique_ptr<ve::Project> project;
     std::unique_ptr<ve::LuaVM> lua;
     std::unique_ptr<ve::HttpServer> http;
+    std::unique_ptr<ve::NativeUI> ui;
+    bool ui_mode = false;      // native window loop owns the main thread
+    int ui_flavor = 0;         // 0 native window, 1 headless remote display
     std::map<std::string, std::shared_ptr<ve::MediaSource>> media;
     std::map<std::string, ve::MediaInfo> media_info;
     ve::AudioMixer mixer;

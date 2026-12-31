@@ -151,6 +151,20 @@ int  ve_lua_call(ve_engine *e, const char *function, const char *json_args,
                  char *out_json, size_t out_len);
 int  ve_lua_reload(ve_engine *e, char *err, size_t err_len);
 
+/* ---- Native GUI (C++ rasterized window driven by LuaJIT UI scripts) ------- */
+int  ve_ui_start(ve_engine *e, int w, int h, int force_headless);
+int  ve_ui_run(ve_engine *e);                       /* blocks until window closed */
+void ve_ui_stop(ve_engine *e);
+int  ve_ui_headless(const ve_engine *e);
+const char *ve_ui_backend(const ve_engine *e);
+int  ve_ui_width(const ve_engine *e);
+int  ve_ui_height(const ve_engine *e);
+/* Remote display transport for headless hosts (returns JPEG bytes; free with ve_free) */
+int  ve_ui_snapshot_jpeg(ve_engine *e, int quality, uint8_t **out_data, int *out_len);
+/* Inject an input event: type = mousedown|mouseup|mousemove|wheel|keydown|textinput */
+int  ve_ui_event(ve_engine *e, const char *type, float x, float y, int button, const char *text);
+int  ve_ui_event_json(ve_engine *e, const char *json);
+
 /* ---- Memory ---------------------------------------------------------------- */
 void ve_free(void *ptr);
 
