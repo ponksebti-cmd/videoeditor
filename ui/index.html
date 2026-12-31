@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LUMEN — Video Editor</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand"><span class="logo">◈</span> LUMEN <span class="ver" id="ver">1.0.0</span></div>
+  <input id="proj-name" class="proj-name" value="Untitled Project" spellcheck="false">
+  <div class="top-actions">
+    <button id="btn-undo" title="Undo (Ctrl+Z)">↩</button>
+    <button id="btn-redo" title="Redo (Ctrl+Shift+Z)">↪</button>
+    <button id="btn-save" title="Save project JSON">💾 Save</button>
+    <button id="btn-load" title="Load project JSON">📂 Load</button>
+    <select id="profile-sel" title="Sequence profile">
+      <option value="1280x720x24">720p · 24fps</option>
+      <option value="1920x1080x24">1080p · 24fps</option>
+      <option value="1920x1080x30">1080p · 30fps</option>
+      <option value="854x480x24">480p · 24fps</option>
+      <option value="640x360x24">360p · 24fps</option>
+    </select>
+    <button id="btn-export" class="primary">⬆ Export MP4</button>
+  </div>
+  <div id="stats" class="stats" title="Engine stats"></div>
+</header>
+
+<main id="workspace">
+  <!-- Media browser -->
+  <aside id="media-panel" class="panel">
+    <div class="panel-head">Media Browser
+      <span class="spacer"></span>
+      <button id="btn-import" title="Import file by path">＋ Import</button>
+      <button id="btn-scan" title="Rescan media folder">⟳</button>
+    </div>
+    <div class="media-tools">
+      <select id="gen-kind">
+        <option value="neon">Neon Grid</option>
+        <option value="sunset">Sunset Coast</option>
+        <option value="plasma">Plasma Flow</option>
+        <option value="bars">Color Bars</option>
+        <option value="aurora">Aurora Sky</option>
+      </select>
+      <button id="btn-generate">Generate clip</button>
+    </div>
+    <div id="media-grid" class="media-grid"></div>
+    <div class="hint">Click a clip to add it at the playhead. Drop files into <code>media/</code> and rescan.</div>
+  </aside>
+
+  <!-- Preview -->
+  <section id="preview-panel" class="panel">
+    <div class="panel-head">Preview <span class="spacer"></span><span id="timecode" class="timecode">00:00:00:00</span></div>
+    <div class="preview-stage">
+      <img id="preview-img" alt="preview" draggable="false">
+      <div id="preview-empty" class="preview-empty">No frame — add a clip to the timeline</div>
+    </div>
+    <div class="transport">
+      <button id="btn-home" title="Go to start">⏮</button>
+      <button id="btn-play" class="play" title="Play / pause (Space)">▶</button>
+      <button id="btn-end" title="Go to end">⏭</button>
+      <input id="scrub" type="range" min="0" max="100" step="0.1" value="0">
+      <span id="dur-label" class="dur"></span>
+    </div>
+    <div id="export-bar" class="export-bar hidden">
+      <div class="export-label">Exporting… <span id="export-status"></span></div>
+      <div class="progress"><div id="export-fill"></div></div>
+      <button id="btn-export-cancel">Cancel</button>
+    </div>
+  </section>
+
+  <!-- Properties + Effects -->
+  <aside id="right-panel">
+    <section class="panel" id="props-panel">
+      <div class="panel-head">Properties</div>
+      <div id="props-body" class="props-body"><div class="hint">Select a clip on the timeline.</div></div>
+    </section>
+    <section class="panel" id="effects-panel">
+      <div class="panel-head">Effects <span class="spacer"></span><span id="fx-backend" class="fx-backend"></span></div>
+      <div id="fx-catalog" class="fx-catalog"></div>
+    </section>
+  </aside>
+</main>
+
+<!-- Timeline -->
+<section id="timeline-panel" class="panel">
+  <div class="panel-head">
+    Timeline
+    <span class="spacer"></span>
+    <button id="btn-split" title="Split selected clip at playhead">✂ Split</button>
+    <button id="btn-dup" title="Duplicate selected clip">⧉ Duplicate</button>
+    <button id="btn-del" title="Delete selected clip">🗑 Delete</button>
+    <button id="btn-addtrack" title="Add track">＋ Track</button>
+    <label class="zoom">Zoom <input id="zoom" type="range" min="4" max="120" value="28"></label>
+  </div>
+  <div id="timeline" class="timeline">
+    <div id="tl-inner" class="tl-inner">
+      <div id="ruler" class="ruler"></div>
+      <div id="tracks" class="tracks"></div>
+      <div id="playhead" class="playhead"><div class="ph-head"></div><div class="ph-line"></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- Lua console -->
+<section id="console-panel" class="panel">
+  <div class="panel-head">
+    LuaJIT Console
+    <span class="spacer"></span>
+    <span id="automation-btns" class="automation-btns"></span>
+    <button id="btn-reload-lua" title="Reload scripts/ + plugins/">⟳ Reload scripts</button>
+  </div>
+  <div class="console-body">
+    <textarea id="console-input" spellcheck="false" placeholder='-- LuaJIT console: try  ve.media.list()  or  auto_intro()
+print("hello from LuaJIT")'></textarea>
+    <button id="btn-run-lua" class="primary">Run ▶</button>
+    <pre id="console-output" class="console-output"></pre>
+  </div>
+</section>
+
+<footer id="statusbar">
+  <span id="status-msg">Ready</span>
+  <span class="spacer"></span>
+  <span id="status-engine"></span>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

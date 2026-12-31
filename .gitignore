@@ -1,0 +1,9 @@
+# Build artifacts and vendored dependencies (fetched by `make deps`)
+third_party/
+bin/
+media/
+exports/
+*.o
+*.d
+*.log
+.DS_Store
